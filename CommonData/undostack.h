@@ -315,6 +315,35 @@ public:
 	void redo()					override;
 };
 
+class SortRowsCommand : public UndoModelCommand
+{
+public:
+	SortRowsCommand(DataSet * dataset, std::string columnName, bool ascending, std::vector<int> order = {});
+
+	void undo()					override;
+	void redo()					override;
+
+private:
+	std::string				_columnName;
+	bool					_ascending	= true;
+	std::vector<int>		_order;
+	std::vector<int>		_precomputedOrder;
+};
+
+/// Applies an explicit row permutation, used to go back to the row order the
+/// data had before it was sorted. Undo applies the inverse permutation.
+class RowOrderCommand : public UndoModelCommand
+{
+public:
+	RowOrderCommand(DataSet * dataset, std::vector<int> order);
+
+	void undo()					override;
+	void redo()					override;
+
+private:
+	std::vector<int>		_order;
+};
+
 class InsertColumnCommand : public UndoModelCommand
 {
 public:

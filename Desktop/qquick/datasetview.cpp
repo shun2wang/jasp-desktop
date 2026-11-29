@@ -7,6 +7,7 @@
 #include <QScreen>
 #include "data/datasetpackage.h"
 #include <iostream>
+#include <numeric>
 #include <QGuiApplication>
 #include <QClipboard>
 #include "utils.h"
@@ -29,7 +30,77 @@ void DataSetView::setModel(QAbstractItemModel * model)
 {
 	_expandedModel->setSourceModel(model);
 
+	// The base sees the same proxy object every time, so clear the session-only
+	// width overrides explicitly when the actual dataset changes.
+	clearManualColumnWidths();
+
+	// A different dataset means a different row order, so forget the sort state
+	// (the active sort of the new dataset is loaded below).
+	_sortRowMap.clear();
+	_sortedColumnName.clear();
+	_sortState = 0;
+
+	emit sortStateChanged();
+
 	DataSetViewBase::setModel(_expandedModel);
+
+	// The dataset may be (re)loaded at any moment (another data set shown, a
+	// jasp file opened), so follow its stored sort state instead of only reading
+	// it once here.
+	if(DataSet * ds = _expandedModel->dataSetSourceModel())
+		connect(ds, &DataSet::sortStateChanged, this, &DataSetView::syncSortStateFromDataSet, Qt::UniqueConnection);
+
+	syncSortStateFromDataSet();
+}
+
+void DataSetView::syncSortStateFromDataSet()
+{
+	DataSet * ds = _expandedModel ? _expandedModel->dataSetSourceModel() : nullptr;
+
+	if(!ds)
+		return;
+
+	const QString name  = tq(ds->sortColumnName());
+	const int     state = name.isEmpty() ? 0 : ds->sortState();
+
+	if(name == _sortedColumnName && state == _sortState)
+		return;
+
+	_sortedColumnName = name;
+	_sortState        = state;
+
+	// After a reload we do not know the order the rows had before the sorting,
+	// so there is nothing to restore when the sorting is cleared.
+	_sortRowMap.clear();
+
+	emit sortStateChanged();
+}
+
+void DataSetView::storeColumnWidth(int column, int width)
+{
+	if(!_expandedModel)
+		return;
+
+	DataSet * ds = _expandedModel->dataSetSourceModel();
+
+	if(!ds || width <= 0)
+	{
+		Log::log() << "storeColumnWidth: no dataset (or invalid width " << width << ") for column " << column << std::endl;
+		return;
+	}
+
+	const int rawColumn = _expandedModel->rawColumnIndex(column);
+
+	if(rawColumn < 0 || rawColumn >= ds->columnCount())
+	{
+		Log::log() << "storeColumnWidth: column " << column << " maps to invalid raw column " << rawColumn << std::endl;
+		return;
+	}
+
+	if(Column * col = ds->column(rawColumn))
+		col->setWidth(width);
+	else
+		Log::log() << "storeColumnWidth: no column object for raw column " << rawColumn << std::endl;
 }
 
 
@@ -499,6 +570,110 @@ void DataSetView::currentSelectedColumnHandler(const QModelIndex &current, const
 	int selectedColumn = current.column();
 	if (selectedColumn >= 0)
 		emit DataSetPackage::pkg()->chooseColumn(selectedColumn);
+}
+
+void DataSetView::sortColumn(int column, bool ascending)
+{
+	if(!_expandedModel || column < 0 || column >= _expandedModel->columnCount())
+		return;
+
+	// Sorting while an inline editor is open would leave the editor attached to
+	// a row that is about to move, so commit/leave edit mode first.
+	clearEdit();
+
+	const QString name = _expandedModel->headerData(column, Qt::Horizontal, int(dataPkgRoles::name)).toString();
+
+	if(name.isEmpty() || !_expandedModel->dataSetSourceModel())
+		return;
+
+	// Remember where every row came from before the first sort of this cycle, so
+	// that the third click on the sort button can put the original order back.
+	const int rawRows = _expandedModel->dataSetSourceModel()->rowCount();
+
+	if(int(_sortRowMap.size()) != rawRows)
+	{
+		_sortRowMap.resize(rawRows);
+		std::iota(_sortRowMap.begin(), _sortRowMap.end(), 0);
+	}
+
+	const std::vector<int> order = _expandedModel->sortRowsAndReturnOrder(fq(name), ascending);
+
+	if(order.size() == _sortRowMap.size())
+	{
+		// order[newRow] = row (in the current order) that moves to newRow, so the
+		// new mapping is simply the old mapping looked up through it.
+		std::vector<int> composed(order.size());
+
+		for(size_t newRow = 0; newRow < order.size(); ++newRow)
+			composed[newRow] = _sortRowMap[order[newRow]];
+
+		_sortRowMap.swap(composed);
+	}
+	else
+		_sortRowMap.clear(); // Cannot restore the order without the permutation.
+
+	_sortedColumnName = name;
+	_sortState        = ascending ? 1 : 2;
+
+	// The active sort is part of the workspace state (and saved in the .jasp).
+	if(DataSet * ds = _expandedModel->dataSetSourceModel())
+		ds->setSortState(fq(name), _sortState);
+
+	emit sortStateChanged();
+}
+
+void DataSetView::cycleSort(int column)
+{
+	if(!_expandedModel || column < 0 || column >= _expandedModel->columnCount())
+		return;
+
+	const QString name  = _expandedModel->headerData(column, Qt::Horizontal, int(dataPkgRoles::name)).toString();
+	const int     state = name.isEmpty() || name != _sortedColumnName ? 0 : _sortState;
+
+	switch(state)
+	{
+	case 1:		sortColumn(column, false);	break;	// ascending  -> descending
+	case 2:		clearSort();				break;	// descending -> unsorted
+	default:	sortColumn(column, true);	break;	// unsorted   -> ascending
+	}
+}
+
+void DataSetView::clearSort()
+{
+	if(_expandedModel && _expandedModel->dataSetSourceModel() && !_sortRowMap.empty())
+	{
+		const size_t rows = _sortRowMap.size();
+
+		// _sortRowMap[newRow] = original row currently shown at newRow, so the
+		// inverse permutation puts every row back where it originally was.
+		std::vector<int> inverse(rows);
+		bool             valid = true;
+
+		for(size_t newRow = 0; newRow < rows; ++newRow)
+		{
+			const int originalRow = _sortRowMap[newRow];
+
+			if(originalRow < 0 || size_t(originalRow) >= rows)
+			{
+				valid = false;
+				break;
+			}
+
+			inverse[originalRow] = int(newRow);
+		}
+
+		if(valid)
+			_expandedModel->applyRowOrder(inverse);
+	}
+
+	if(DataSet * ds = _expandedModel ? _expandedModel->dataSetSourceModel() : nullptr)
+		ds->setSortState("", 0);
+
+	_sortRowMap.clear();
+	_sortedColumnName.clear();
+	_sortState = 0;
+
+	emit sortStateChanged();
 }
 
 void DataSetView::setColumnType(int columnIndex, int newColumnType)

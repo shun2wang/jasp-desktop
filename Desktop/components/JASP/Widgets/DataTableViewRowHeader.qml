@@ -22,6 +22,7 @@ Rectangle
 		anchors.fill:		parent
 		//enabled:			ribbonModel.dataMode
 		hoverEnabled:		true
+		preventStealing:	true
 		ToolTip.visible:	containsMouse
 		ToolTip.text:		qsTr("Click here to select the row, hold shift for selecting multiple.")
 		ToolTip.timeout:	3000
@@ -35,7 +36,11 @@ Rectangle
 									dataTableView.view.select(rowIndex, -1, mouseEvent.modifiers & Qt.ShiftModifier, mouseEvent.modifiers & Qt.ControlModifier);
 								
 								if(mouseEvent.button === Qt.RightButton)
+								{
+									// Right-clicking a row should select it before the menu opens.
+									dataTableView.view.select(rowIndex, -1, mouseEvent.modifiers & Qt.ShiftModifier, mouseEvent.modifiers & Qt.ControlModifier);
 									dataTableView.showPopupMenu(parent, mapToGlobal(mouseEvent.x, mouseEvent.y), rowIndex, -1);
+								}
 							}
 		
 		onPositionChanged:	(mouseEvent) =>

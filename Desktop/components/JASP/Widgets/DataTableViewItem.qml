@@ -75,39 +75,108 @@ Item
 	{
 		z:					1234
 		hoverEnabled:		true
+		preventStealing:	true
 		anchors.fill:		itemHighlight
 		acceptedButtons:	Qt.LeftButton | Qt.RightButton
+		cursorShape:		ribbonModel.dataMode ? Qt.CrossCursor : Qt.PointingHandCursor
+
+		property int	_pressRow:		-1
+		property int	_pressCol:		-1
+		property bool	_dragSelecting:	false
 		
 		toolTipText:		(itemShadowText !== undefined && itemText !== undefined && itemText !== itemShadowText)
 								? ((itemDelegateText.truncated || itemDelegateLabel.truncated) ? "%1 - %2".arg(itemText).arg(itemShadowText) : "")
 								: (itemDelegateText.truncated ? itemText : "")
 
-        onClicked:	(mouse) =>
+		onPressed:	(mouse) =>
 		{
-			if(ribbonModel.dataMode)
-			{
-				var shiftPressed	= Boolean(mouse.modifiers & Qt.ShiftModifier)
-				var controlPressed	= Boolean(mouse.modifiers & Qt.ControlModifier)
-				var rightPressed	= mouse.button === Qt.RightButton
-				var isSelected		= dataTableView.view.isSelected(rowIndex, columnIndex)
-					
-				if(!rightPressed)
-					dataTableView.view.select(rowIndex, columnIndex, shiftPressed, controlPressed);
-				else
-				{
-					dataTableView.view.clearEdit()
-					dataTableView.showPopupMenu(itemHighlight, mapToGlobal(mouse.x, mouse.y), rowIndex, columnIndex);
-				}
-			}
-			
-			if (columnModel.visible)
-				columnModel.chosenColumn = columnIndex
+			if(!ribbonModel.dataMode || mouse.button !== Qt.LeftButton)
+				return
+
+			dataTableView.forceActiveFocus()
+
+			_pressRow		= rowIndex
+			_pressCol		= columnIndex
+			_dragSelecting	= false
+
+			// Shift/ctrl clicks keep their existing behaviour (handled on release).
+			if(mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier))
+				return
+
+			// Select immediately, but don't create the editor yet: a drag would
+			// otherwise recreate the editor for every cell it passes.
+			dataTableView.view.startSelection(rowIndex, columnIndex)
 		}
 
 		onPositionChanged:	(mouse) =>
 		{
-			if(ribbonModel.dataMode && Boolean(mouse.modifiers & Qt.ShiftModifier))
+			if(!ribbonModel.dataMode)
+				return
+
+			if(_pressRow >= 0 && (mouse.buttons & Qt.LeftButton))
+			{
+				// The mouse is grabbed by the cell where the drag started, so
+				// rowIndex/columnIndex stay at the anchor. Resolve the cell under
+				// the cursor from scene/content coordinates instead.
+				var scenePoint = mapToItem(dataTableView, mouse.x, mouse.y)
+				var cell = dataTableView.view.cellAtContent(scenePoint.x + dataTableView.contentX,
+													  scenePoint.y + dataTableView.contentY)
+
+				if(cell.x >= 0 && cell.y >= 0)
+				{
+					// Only plain left-drags make a range selection; shift/ctrl keep
+					// their click semantics.
+					if(!(mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier))
+					   && (cell.y !== _pressRow || cell.x !== _pressCol))
+					{
+						_dragSelecting = true
+						dataTableView.view.extendSelection(cell.y, cell.x)
+					}
+					dataTableView.view.selectHover(cell.y, cell.x)
+				}
+			}
+			else if(mouse.modifiers & Qt.ShiftModifier)
 				dataTableView.view.selectHover(rowIndex, columnIndex)
+		}
+
+		onReleased:	(mouse) =>
+		{
+			if(mouse.button !== Qt.LeftButton || _pressRow < 0)
+				return
+
+			if(_dragSelecting)
+				dataTableView.view.endSelection()
+			else
+				dataTableView.view.select(_pressRow, _pressCol,
+										  Boolean(mouse.modifiers & Qt.ShiftModifier),
+										  Boolean(mouse.modifiers & Qt.ControlModifier))
+
+			_pressRow		= -1
+			_pressCol		= -1
+			_dragSelecting	= false
+		}
+
+        onClicked:	(mouse) =>
+		{
+			if(ribbonModel.dataMode && mouse.button === Qt.RightButton)
+			{
+				dataTableView.forceActiveFocus()
+
+				// Right-clicking inside an existing selection keeps that selection
+				// (so copy/paste act on the whole area). Only a right-click outside
+				// the selection moves the selection/editor to the clicked cell.
+				if(dataTableView.view.isSelected(rowIndex, columnIndex))
+					dataTableView.view.clearEdit()
+				else
+					dataTableView.view.select(rowIndex, columnIndex,
+											   Boolean(mouse.modifiers & Qt.ShiftModifier),
+											   Boolean(mouse.modifiers & Qt.ControlModifier))
+
+				dataTableView.showPopupMenu(itemHighlight, mapToGlobal(mouse.x, mouse.y), rowIndex, columnIndex)
+			}
+
+			if (columnModel.visible)
+				columnModel.chosenColumn = columnIndex
 		}
 
 	}

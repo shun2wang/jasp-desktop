@@ -171,6 +171,10 @@ public:
 	void		columnSetType(				int columnId, columnType			colType);
 	void		columnSetInvalidated(		int columnId, bool					invalidated);
 	void		columnSetAutoSort(			int columnId, bool					sort);
+	void		columnSetWidth(				int columnId, int						width);
+	int			columnGetWidth(				int columnId);
+	void		dataSetSetSortState(			int dataSetId, const std::string & columnName, int state);
+	void		dataSetLoadSortState(			int dataSetId, std::string & columnName, int & state);
 	void		columnSetHasLabels(			int columnId, bool					hasLabels);
 	void		columnSetDropLevels(		int columnId, int					dropLevels);
 	void		columnSetName(				int columnId, const std::string &	name);

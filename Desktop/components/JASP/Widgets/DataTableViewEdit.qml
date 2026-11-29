@@ -21,7 +21,7 @@ Item
 		font:					jaspTheme.font
 		clip:					true
 		verticalAlignment:		Text.AlignVCenter
-		onEditingFinished:		dataTableView.view.commitEdit(rowIndex, columnIndex, editItem.text);
+		onEditingFinished:		if(dataTableView.view.editing) dataTableView.view.commitEdit(rowIndex, columnIndex, editItem.text);
 		readOnly:				!itemEditable
 		onTextChanged:			isEditing = keyPressed // The text is changed when the edit item is made visible, so we have to wait that a key is pressed before setting the isEditing to true
 		
@@ -144,9 +144,13 @@ Item
 	
 			if(arrowPressed)
 			{
-				dataTableView.view.select(arrowIndex.y, arrowIndex.x, shiftPressed, controlPressed);				
-				
-				dataTableView.view.edit(arrowIndex.y, arrowIndex.x);
+				dataTableView.view.select(arrowIndex.y, arrowIndex.x, shiftPressed, controlPressed);
+
+				// For a plain cell selection select() already enters edit mode.
+				// Calling edit() again here destroyed and recreated the editor a
+				// second time (and made the cells flicker).
+				if(shiftPressed || controlPressed)
+					dataTableView.view.edit(arrowIndex.y, arrowIndex.x);
 	
 				event.accepted = true;
 			}
@@ -178,7 +182,9 @@ Item
 		id:					highlighter
 		color:				jaspTheme.itemHighlight
 		z:					-1
-		visible:			ribbonModel.dataMode && editItem && editItem.isEditing
+		// The editor only exists for the active cell, so highlight it as soon as
+		// it is shown (also after Enter/arrow moves, before any key is pressed).
+		visible:			ribbonModel.dataMode
 		border.width:		2
 		border.color:		jaspTheme.itemHighlight
 		anchors

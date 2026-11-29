@@ -336,7 +336,15 @@ void FileMenu::finalizeFileEvent()
 				QString datafile = event->dataFilePath();
 				if (datafile.isEmpty())
 					datafile = QString::fromStdString(DataSetPackage::pkg()->dataSet()->dataFilePath());
-				setCurrentDataFile(datafile);
+
+				// setCurrentDataFile also (re)starts the external synching. For a data
+				// set that was edited by hand - sorting the rows does that too - the
+				// .jasp was saved with the synching switched off, and re-arming it
+				// here would silently sync the data file back over those changes.
+				if(event->operation() == FileEvent::FileSave || DataSetPackage::pkg()->dataSet()->dataFileSynch())
+					setCurrentDataFile(datafile);
+				else
+					_currentDataFile->setCurrentFilePath(datafile);
 				if	(	event->operation() == FileEvent::FileOpen
 					&& !event->isReadOnly()
 					&&	event->type() == Utils::FileType::jasp

@@ -11,6 +11,8 @@ class DataSetView : public DataSetViewBase
 
 	Q_PROPERTY( bool					expandDataSet			READ expandDataSet			WRITE setExpandDataSet			NOTIFY expandDataSetChanged			)
 	Q_PROPERTY( bool					mainData				READ mainData				WRITE setMainData				NOTIFY mainDataChanged				)
+	Q_PROPERTY( QString					sortedColumnName		READ sortedColumnName									NOTIFY sortStateChanged				)
+	Q_PROPERTY( int						sortState			READ sortState											NOTIFY sortStateChanged				)
 	
 public:
 	friend ExpandDataProxyModel;
@@ -32,6 +34,7 @@ signals:
 	void		expandDataSetChanged();
 	void		undoChanged();
 	void		mainDataChanged();
+	void		sortStateChanged();
 	
 public slots:
 
@@ -64,6 +67,13 @@ public slots:
 	void		setColumnType(int columnIndex, int newColumnType);
 	void		resizeData(int rows, int columns);
 	void		currentSelectedColumnHandler(const QModelIndex &current, const QModelIndex &previous);
+	Q_INVOKABLE void sortColumn(int column, bool ascending);
+	Q_INVOKABLE void cycleSort(int column);
+	void			 clearSort();
+	void			 syncSortStateFromDataSet();
+
+	QString			 sortedColumnName()	const	{ return _sortedColumnName; }
+	int				 sortState()			const	{ return _sortState; }
 
 	bool		isVirtual(			const QPoint& point)	override;
 	bool		isRowVirtual(		int row)				override;
@@ -73,11 +83,18 @@ public slots:
 protected:
 	void		_copy(QPoint where, bool clear);
 	void		setRolenames()								override;
+	void		storeColumnWidth(int column, int width)			override;
 
 
 	ExpandDataProxyModel								*	_expandedModel			 = nullptr;
 	static DataSetView									*	_mainDataSetView;
 	bool													_mainData				= false;
+
+	QString												_sortedColumnName;
+	int													_sortState				= 0;		// 0 = unsorted, 1 = ascending, 2 = descending
+	// Keeps track of where every current row came from, so the third click on the
+	// sort button can restore the order the data had before it was sorted.
+	std::vector<int>									_sortRowMap;
 };
 
 

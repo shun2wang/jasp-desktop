@@ -258,6 +258,65 @@ void ColumnReverseValuesCommand::redo()
 		dataSet()->columnsReverseValues(_cols);
 }
 
+SortRowsCommand::SortRowsCommand(DataSet * data, std::string columnName, bool ascending, std::vector<int> order)
+	: UndoModelCommand(data), _columnName(std::move(columnName)), _ascending(ascending), _precomputedOrder(std::move(order))
+{
+	setText(QObject::tr("Sort rows by column '%1' (%2)").arg(tq(_columnName)).arg(_ascending ? QObject::tr("ascending") : QObject::tr("descending")));
+}
+
+void SortRowsCommand::redo()
+{
+	if(!dataSetStillExists())
+		return;
+
+	// The caller may already have computed the permutation (the view needs it to
+	// be able to restore the previous order later on), reuse it in that case.
+	if(_order.empty() || _order.size() != size_t(dataSet()->rowCount()))
+		_order = _precomputedOrder.size() == size_t(dataSet()->rowCount())
+			   ? _precomputedOrder
+			   : dataSet()->sortOrderByColumn(_columnName, _ascending);
+
+	dataSet()->applyRowPermutation(_order);
+}
+
+RowOrderCommand::RowOrderCommand(DataSet * data, std::vector<int> order)
+	: UndoModelCommand(data), _order(std::move(order))
+{
+	setText(QObject::tr("Restore row order"));
+}
+
+void RowOrderCommand::redo()
+{
+	if(!dataSetStillExists() || _order.size() != size_t(dataSet()->rowCount()))
+		return;
+
+	dataSet()->applyRowPermutation(_order);
+}
+
+void RowOrderCommand::undo()
+{
+	if(!dataSetStillExists() || _order.empty() || _order.size() != size_t(dataSet()->rowCount()))
+		return;
+
+	std::vector<int> inverse(_order.size());
+	for(size_t newRow = 0; newRow < _order.size(); ++newRow)
+		inverse[_order[newRow]] = int(newRow);
+
+	dataSet()->applyRowPermutation(inverse);
+}
+
+void SortRowsCommand::undo()
+{
+	if(!dataSetStillExists() || _order.empty())
+		return;
+
+	std::vector<int> inverse(_order.size());
+	for(size_t newRow = 0; newRow < _order.size(); ++newRow)
+		inverse[_order[newRow]] = int(newRow);
+
+	dataSet()->applyRowPermutation(inverse);
+}
+
 ColumnToggleAutoSortByValuesCommand::ColumnToggleAutoSortByValuesCommand(DataSet * data, stringset cols)
 : UndoModelCommandMultipleColumns(data, cols)
 {

@@ -168,12 +168,15 @@ FocusScope
         acceptedButtons:	Qt.LeftButton
 		cursorShape:		Qt.PointingHandCursor
         z:					-1000
+		// The table is only scrolled with the wheel and the scrollbars, so never
+		// let the Flickable steal the mouse and start dragging the view.
+		preventStealing:	true
         onDoubleClicked:    __JASPDataViewRoot.doubleClicked()
 		onPressed:			(event) => {
 			if(!__JASPDataViewRoot.activeFocus) 
 				__JASPDataViewRoot.forceActiveFocus()
 			
-			event.accepted = false;
+			event.accepted = true;
 		} 
 	}
 

@@ -84,6 +84,10 @@ void Column::dbLoad(int id, bool getValues)
 	
 	db().columnGetBasicInfo(	_id, _name, _title, _description, _type, _revision, emptyVals, _autoSortByValue, dropLevelsTypeInt, _hasLabels);
 	db().columnGetComputedInfo(	_id, _analysisId, _invalidated, _codeType, _rCode, _error, _constructorJson, _computeFilter);
+
+	_width = db().columnGetWidth(_id);
+	if(_width < 40) // 0/NULL or a bogus tiny value from an older build
+		_width = -1;
 	
 	if(oldError != _error)
 		emit errorChanged();
@@ -524,6 +528,26 @@ void Column::setAutoSortByValue(bool sort)
 	labelsHandleAutoSort();
 	
 	return;	
+}
+
+void Column::setWidth(int width)
+{
+	if(width <= 0)
+		width = -1;
+
+	if(width == _width)
+		return;
+
+	_width = width;
+
+	if(_id != -1)
+		db().columnSetWidth(_id, _width);
+
+	// Width is part of the workspace state (saved in the .jasp file), so let the
+	// workspace know there is something to save. No data/revision bump, so the
+	// engine does not reload the column for a pure layout change.
+	if(_data)
+		emit _data->somethingModified();
 }
 
 bool Column::setConstructorJson(const Json::Value &constructorJson)
@@ -2504,6 +2528,46 @@ std::map<Label*, size_t> Column::valuesAlphabeticalOffsets()
 		labelMap[alphaLabels[l]] = l;
 	
 	return labelMap;
+}
+
+void Column::permuteRows(const std::vector<int> & order)
+{
+	const size_t rows = rowCount();
+	if(order.size() != rows)
+		return;
+
+	beginResetModel();
+
+	if(_ints.size() == rows)
+	{
+		intvec permuted(rows);
+		for(size_t row = 0; row < rows; ++row)
+			permuted[row] = _ints[order[row]];
+		_ints = std::move(permuted);
+	}
+
+	if(_dbls.size() == rows)
+	{
+		doublevec permuted(rows);
+		for(size_t row = 0; row < rows; ++row)
+			permuted[row] = _dbls[order[row]];
+		_dbls = std::move(permuted);
+	}
+
+	if(_strs.size() == rows)
+	{
+		stringvec permuted(rows);
+		for(size_t row = 0; row < rows; ++row)
+			permuted[row] = _strs[order[row]];
+		_strs = std::move(permuted);
+	}
+
+	endResetModel();
+
+	dbUpdateValues();
+
+	_resetLabelValueMap();
+	nonFilteredCountersReset(false);
 }
 
 void Column::valuesReverse()

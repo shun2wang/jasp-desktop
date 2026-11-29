@@ -37,7 +37,8 @@ DECLARE_ENUM(
 	previewScale,
 	previewOrdinal,
 	previewNominal,
-	id
+	id,
+	columnWidth
 );
 
 DECLARE_ENUM(dataSetBaseNodeType,	unknown, dataSet, filter, column, label, workspace);

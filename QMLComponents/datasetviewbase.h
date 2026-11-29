@@ -101,6 +101,7 @@ class DataSetViewBase : public QQuickItem
 public:
 
                             DataSetViewBase(QQuickItem *parent = nullptr);
+                           ~DataSetViewBase() override;
 
     virtual void			setModel(QAbstractItemModel * model);
 
@@ -139,11 +140,15 @@ public:
     Q_INVOKABLE void		destroyDelegate(const QString &kind, QQuickItem *item);
 
     Q_INVOKABLE	double		columnWidth(int column)				const	{ return column >= 0 && column < int(_dataColsMaxWidth.size()) ? _dataColsMaxWidth[column] : 0; }
+    Q_INVOKABLE	void		previewColumnWidth(int column, double width);
+    Q_INVOKABLE	void		saveColumnWidth(int column, double width);
     Q_INVOKABLE	double		columnX(int column)					const	{ return column >= 0 && column < int(_colXPositions.size()) ? _colXPositions[column] : 0; }
+    Q_INVOKABLE	QPoint		cellAtContent(double x, double y)	const;
     Q_INVOKABLE	int			lineFlags(int row, int column)		const	{ return _model ? _model->data(_model->index(row, column), getRole("lines")).toInt() : 0; }
     QQuickItem *	renderer() const						{ return _tableView; }
     QQuickItem *	cellItem(int row, int column) const;
     QVariantMap	cellData(int row, int column) const;
+    QVariant	cellRoleData(int row, int column, const QString &roleName) const;
     QVariantMap	rowHeaderData(int row) const;
     QVariantMap	columnHeaderData(int column) const;
 
@@ -170,6 +175,7 @@ public:
     void		setTableViewItem(			QQuickItem		* tableViewItem) { _tableViewItem = tableViewItem; }
     void		setCacheItems(				bool			  cacheItems);
     void		initializeTableView();
+    void		clearManualColumnWidths() { _manualColumnWidths.clear(); }
     bool		event(QEvent *event) override;
     void		componentComplete() override;
     void		reloadTableView();
@@ -257,6 +263,9 @@ public slots:
     bool		isCell				(const QPoint& p)		{ return p.x() >= 0	&& p.y() >= 0;	}
 
     void		select(						int row, int column,	bool shiftPressed,			bool ctrlCmdPressed);
+    Q_INVOKABLE void		startSelection(int row, int column);
+    Q_INVOKABLE void		extendSelection(int row, int column);
+    Q_INVOKABLE void		endSelection();
     void		selectionClear();
     void		selectHover(				int row, int column);
 
@@ -285,6 +294,13 @@ protected:
     void		determineCurrentViewPortIndices();
     void		iAmParent(QQuickItem *item);
     void		buildNewLinesAndCreateNewItems();
+    void		syncHeaderItems();
+    void		clearHeaderItems();
+    void		applyColumnWidthLayout(int column);
+    ///< Stores the (already clamped) width in the dataset/workspace itself. The
+    ///< header-data role can be dropped by a proxy in between, which would make
+    ///< the width look resized for this session but lose it when saving.
+    virtual void storeColumnWidth(int column, int width)		{ Q_UNUSED(column); Q_UNUSED(width); }
     void		columnIndexSelectedApply(int columnIndex, std::function<void (int)> applyThis);
     void		columnIndexSelectedApply(int columnIndex, std::function<void (intset)> applyThis);
 
@@ -359,6 +375,14 @@ protected:
                                                             _prevEditCol			= -1,
                                                             _maxColWidth			= -1;
     int64_t													_selectScrollMs			= 0;
+    QPoint													_selectionDragAnchor	= QPoint(-1, -1);
+    QHash<QString, double>							_manualColumnWidths; // resized during this session; mirrored in the model/DB
+    bool												_writingColumnWidth	= false;
+    // The width previewed last, persisted once the mouse rests (the QML release
+    // handler can be skipped when the header delegate is recreated mid-drag).
+    QTimer											*	_columnWidthSaveTimer	= nullptr;
+    int													_previewedWidthColumn	= -1;
+    double											_previewedWidth			= 0;
     std::vector<Json::Value>								_copiedColumns;
     QString													_lastJaspCopyIntoClipboard;
     std::vector<qstringvec>									_lastJaspCopyValues,

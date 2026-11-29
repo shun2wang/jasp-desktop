@@ -21,7 +21,9 @@ CREATE TABLE DataSets (
 	rCode				TEXT NULL, 
 	invalidated			INT NULL,
 	error				TEXT NULL, 
-	defaultInputFilter	INT NULL
+	defaultInputFilter	INT NULL,
+	sortColumn			TEXT NULL,
+	sortAscending		INT DEFAULT 0
 );
 
 CREATE TABLE Filters ( 
@@ -59,6 +61,7 @@ CREATE TABLE Columns
 	constructorJson		TEXT	NULL, 
 	analysisID			INT		NULL, 
 	emptyValuesJson		TEXT	NULL,
+	width				INT		NULL,
 	revision			INT		DEFAULT 0, 
 	
 	FOREIGN KEY(dataSet) REFERENCES DataSets(id)

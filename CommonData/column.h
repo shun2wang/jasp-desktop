@@ -116,6 +116,7 @@ public:
 			bool					setConstructorJson(	const std::string & constructorJson	);
 			bool					setConstructorJsonQ(const QString	  & constructorJson	);
 			void					setAutoSortByValue(	bool				sort			);
+			void					setWidth(				int					width			);
 			void					setAnalysisId(		int					analysisId		);
 			void					setIndex(			int					index			);
 			void					setInvalidated(		bool				invalidated		);
@@ -150,6 +151,7 @@ Q_INVOKABLE	bool					isComputedRCode()		const	{ return _codeType == computedColu
 			bool					shouldDropLevels()		const	{ return _dropLevels != dropLevelsType::keep; }
 			bool					invalidated()			const	{ return _invalidated;		}
 			bool					autoSortByValue()		const	{ return _autoSortByValue;	}
+			int						width()					const	{ return _width;			}
 			bool					hasLabels()				const	{ return _hasLabels;		}
 			computedColumnType		codeType()				const	{ return _codeType;			}
 			const std::string	&	name()					const	{ return _name;				}
@@ -194,6 +196,7 @@ Q_INVOKABLE	bool					isComputedRCode()		const	{ return _codeType == computedColu
 			std::set<qsizetype>		labelsMoveRows(std::vector<qsizetype> rows, bool up);
 			void					labelsReverse();
 			void					valuesReverse();
+			void					permuteRows(const std::vector<int> & order);
 			void					labelsOrderByValue(bool doDbUpdateEtc=true);
 			void					labelsOrderBy(const stringvec & valuesInOrder, bool doDbUpdateEtc=true); ///< Labels whose value (or label) is in valuesInOrder get its order (e.g. the levels of an R factor), the others keep theirs after them
 
@@ -357,6 +360,7 @@ private:
 			int						_nonFilteredNumericsCount	= -1;
 			bool					_invalidated				= false,
 									_autoSortByValue,
+									_width						= -1,
 									_hasShadows					= false,
 									_hasLabels					= false;
 			dropLevelsType			_dropLevels					= dropLevelsType::noChoice;

@@ -20,7 +20,7 @@ DataSetViewTableModel::DataSetViewTableModel(DataSetViewBase *owner, Kind kind)
 	static const QStringList roles = {
 		"itemText", "itemData", "itemEnabled", "itemTextEdit", "itemShadowText", "itemLabel", "itemValue",
 		"itemActive", "itemEditable", "itemSelected", "itemFiltered", "itemInputType", "itemLines",
-		"rowIndex", "columnIndex", "rowNumber", "headerText", "virtual", "columnTitle", "columnDescription", "columnIsComputed",
+		"rowIndex", "columnIndex", "rowNumber", "headerText", "virtual", "columnName", "columnTitle", "columnDescription", "columnIsComputed",
 		"columnIsInvalidated", "computedColumnType", "columnIsFiltered", "columnError", "columnType",
 		"isDynamic", "tableView", "dataviewer"
 	};
@@ -67,7 +67,7 @@ QVariant DataSetViewTableModel::data(const QModelIndex &index, int role) const
 	if(roleName == "dataviewer") return QVariant::fromValue<QObject *>(_owner);
 
 	if(_kind == Kind::Cells)
-		return _owner->cellData(index.row(), index.column()).value(roleName);
+		return _owner->cellRoleData(index.row(), index.column(), roleName);
 	if(_kind == Kind::RowHeaders)
 		return _owner->rowHeaderData(index.row()).value(roleName);
 	return _owner->columnHeaderData(index.column()).value(roleName);
@@ -159,8 +159,6 @@ DataSetViewBase::DataSetViewBase(QQuickItem *parent)
 	connect(this,						&DataSetViewBase::itemSizeChanged,					this, &DataSetViewBase::reloadRowNumbers);
 	connect(this,						&DataSetViewBase::itemSizeChanged,					this, &DataSetViewBase::reloadColumnHeaders);
 
-	connect(this,						&DataSetViewBase::editingChanged,					this, &DataSetViewBase::updateDelegateData);
-	connect(this,						&DataSetViewBase::editCoordinatesChanged,			this, &DataSetViewBase::updateDelegateData);
 	
 	connect(this,						&DataSetViewBase::selectionChanged,					this, &DataSetViewBase::selectionMinChanged);
 	connect(this,						&DataSetViewBase::selectionChanged,					this, &DataSetViewBase::selectionMaxChanged);
@@ -175,6 +173,18 @@ DataSetViewBase::DataSetViewBase(QQuickItem *parent)
 
 	setZ(10);
 	
+}
+
+DataSetViewBase::~DataSetViewBase()
+{
+	// Shut the QML renderer down explicitly while the delegate maps and their
+	// contexts are still alive. Destroying _tableView destroys the cell
+	// delegate children, whose destroyed() handlers clean up the maps; the
+	// header delegates are parented to this item directly, so delete those too.
+	delete _tableView;
+	_tableView = nullptr;
+
+	clearHeaderItems();
 }
 
 bool DataSetViewBase::event(QEvent *event)
@@ -229,6 +239,7 @@ void DataSetViewBase::initializeTableView()
 	connect(this, &DataSetViewBase::viewportWChanged, this, updateGeometry);
 	connect(this, &DataSetViewBase::viewportHChanged, this, updateGeometry);
 	updateGeometry();
+	reloadTableView();
 }
 
 void DataSetViewBase::reloadTableView()
@@ -245,6 +256,8 @@ void DataSetViewBase::setModel(QAbstractItemModel * model)
 	if(_model)
 		disconnect(_model, nullptr, this, nullptr);
 	clearEdit();
+	clearHeaderItems();
+	_manualColumnWidths.clear();
 	_model = model;
 	_cellModel->setSourceModel(model);
 	_rowHeaderModel->setSourceModel(model);
@@ -324,8 +337,9 @@ QVariantMap DataSetViewBase::cellData(int row, int column) const
 		return result;
 	}
 	const auto flags = _model->flags(index);
-	if(_model->flags(index) & Qt::ItemIsEditable || _storedDisplayText.count(row) == 0 || _storedDisplayText.find(row)->second.count(column) == 0)
-		const_cast<DataSetViewBase*>(this)->_storedDisplayText[row][column] = _model->data(index, Qt::DisplayRole).toString();
+	// Always refresh: this cache used to be kept for non-editable cells, which left
+	// them showing their old text after a paste or an R/undo update.
+	const_cast<DataSetViewBase*>(this)->_storedDisplayText[row][column] = _model->data(index, Qt::DisplayRole).toString();
 	result.insert("itemText", _storedDisplayText.find(row)->second.find(column)->second);
 	result.insert("itemData", _model->data(index));
 	result.insert("itemEnabled", bool(flags & Qt::ItemIsEnabled));
@@ -341,6 +355,38 @@ QVariantMap DataSetViewBase::cellData(int row, int column) const
 	result.insert("itemInputType", _model->data(index, getRole("itemInputValue")));
 	result.insert("itemLines", _model->data(index, getRole("lines")));
 	return result;
+}
+
+QVariant DataSetViewBase::cellRoleData(int row, int column, const QString &roleName) const
+{
+	// Called per role by the TableView delegate model, so resolve only the
+	// requested role instead of building the full cellData() map every time.
+	if(!_model)
+		return {};
+
+	const QModelIndex index = _model->index(row, column);
+	if(!index.isValid())
+		return {};
+
+	if(roleName == "itemText")			return _model->data(index, Qt::DisplayRole).toString();
+	if(roleName == "itemData")			return _model->data(index);
+	if(roleName == "itemEnabled")		return bool(_model->flags(index) & Qt::ItemIsEnabled);
+	if(roleName == "itemTextEdit")		return _model->data(index, getRole("noSepaDisplay"));
+	if(roleName == "itemShadowText")	return _model->data(index, getRole("shadowDisplay"));
+	if(roleName == "itemLabel")			return _model->data(index, getRole("label"));
+	if(roleName == "itemValue")			return _model->data(index, getRole("value"));
+	if(roleName == "itemActive")		return const_cast<DataSetViewBase*>(this)->isFiltered(row, column);
+	if(roleName == "itemEditable")		return bool(_model->flags(index) & Qt::ItemIsEditable);
+	if(roleName == "itemSelected")
+	{
+		const QVariant selected = _model->data(index, getRole("selected"));
+		return selected.isValid() && selected.userType() != QMetaType::UnknownType ? selected.toBool() : _selectionModel->isSelected(index);
+	}
+	if(roleName == "itemFiltered")		return _model->data(index, getRole("filter"));
+	if(roleName == "itemInputType")		return _model->data(index, getRole("itemInputValue"));
+	if(roleName == "itemLines")			return _model->data(index, getRole("lines"));
+
+	return {};
 }
 
 QVariantMap DataSetViewBase::rowHeaderData(int row) const
@@ -361,6 +407,7 @@ QVariantMap DataSetViewBase::columnHeaderData(int column) const
 		return {};
 	return {
 		{"headerText", _model->headerData(column, Qt::Horizontal).toString()},
+		{"columnName", _model->headerData(column, Qt::Horizontal, getRole("name"))},
 		{"columnTitle", _model->headerData(column, Qt::Horizontal, getRole("title"))},
 		{"columnDescription", _model->headerData(column, Qt::Horizontal, getRole("description"))},
 		{"columnIsComputed", _model->headerData(column, Qt::Horizontal, getRole("columnIsComputed")).toBool()},
@@ -467,11 +514,32 @@ void DataSetViewBase::setDelegateGeometry(const QString &kind, QQuickItem *item,
 	if(!item)
 		return;
 
-	item->setX(kind == "cell" ? _itemHorizontalPadding : 0);
-	item->setY(kind == "cell" ? _itemVerticalPadding : 0);
-	item->setWidth(kind == "row" ? _rowNumberMaxWidth : std::max(0.0, columnWidth(column) - (kind == "cell" ? 2 * _itemHorizontalPadding : 0)));
-	item->setHeight(std::max(0.0, _dataRowsMaxHeight - (kind == "cell" ? 2 * _itemVerticalPadding : 0)));
-	item->setVisible(kind != "cell" || !_editing || _prevEditRow != row || _prevEditCol != column);
+	if(kind == "cell")
+	{
+		item->setPosition(QPointF(_itemHorizontalPadding, _itemVerticalPadding));
+		item->setSize(QSizeF(std::max(0.0, columnWidth(column) - 2 * _itemHorizontalPadding),
+							 std::max(0.0, _dataRowsMaxHeight - 2 * _itemVerticalPadding)));
+	}
+	else if(kind == "row")
+	{
+		// Row headers are frozen panes: they follow vertical scrolling but stay
+		// pinned to the left edge of the visible area.
+		item->setPosition(QPointF(_viewportX + 1, 1 + _dataRowsMaxHeight * (1 + row)));
+		item->setSize(QSizeF(std::max(0.0, _rowNumberMaxWidth - 2), std::max(0.0, _dataRowsMaxHeight - 2)));
+	}
+	else if(kind == "column")
+	{
+		// Column headers follow horizontal scrolling but stay pinned to the top
+		// edge of the visible area.
+		item->setPosition(QPointF(columnX(column), _viewportY));
+		item->setSize(QSizeF(std::max(0.0, columnWidth(column)), std::max(0.0, _dataRowsMaxHeight)));
+	}
+	else
+		return;
+
+	// Cell delegates stay visible; the QML wrapper hides the cell that is being
+	// edited from edit/editing state, so this does not need to track it here.
+	item->setVisible(true);
 }
 
 void DataSetViewBase::updateDelegateData()
@@ -484,7 +552,12 @@ void DataSetViewBase::updateDelegateData()
 		if(cell.x() >= 0)
 		{
 			setStyleDataItem(context, isFiltered(cell.y(), cell.x()), cell.x(), cell.y());
-			setDelegateGeometry("cell", item, cell.y(), cell.x());
+
+			// Only lay it out once the column sizes are known: sizing it to a
+			// zero width would hide the cell until the next layout pass.
+			if(cell.x() < int(_dataColsMaxWidth.size()))
+				setDelegateGeometry("cell", item, cell.y(), cell.x());
+
 			continue;
 		}
 
@@ -527,6 +600,33 @@ QSizeF DataSetViewBase::getColumnSize(int col)
 			colSize.setWidth(columnWidthFallbackVar.toFloat() - itemHorizontalPadding() * 2);
 	}
 	
+	// A manually set width (stored per column in the workspace, survives .jasp)
+	// overrides the content-based width and the maxColWidth cap. The documented
+	// minimum is also applied here, so empty/very short columns still get a
+	// sensible starting width instead of collapsing to a few pixels.
+	const double minTotalWidth = _itemHorizontalPadding > 0
+		? std::max(48.0, 70.0 * (_itemHorizontalPadding / 8.0))
+		: 0.0;
+
+	const int nameRole = getRole("name");
+	if(nameRole >= 0)
+	{
+		const auto sessionWidth = _manualColumnWidths.constFind(_model->headerData(col, Qt::Orientation::Horizontal, nameRole).toString());
+		if(sessionWidth != _manualColumnWidths.constEnd() && sessionWidth.value() >= 40)
+			return QSizeF(std::max(0.0, sessionWidth.value() - 2 * _itemHorizontalPadding), colSize.height());
+	}
+
+	const int widthRole = getRole("columnWidth");
+	if(widthRole >= 0)
+	{
+		const QVariant manualWidth = _model->headerData(col, Qt::Orientation::Horizontal, widthRole);
+		if(manualWidth.isValid() && manualWidth.toDouble() >= 40)
+			return QSizeF(std::max(0.0, manualWidth.toDouble() - 2 * _itemHorizontalPadding), colSize.height());
+	}
+
+	if(minTotalWidth > 0)
+		colSize.setWidth(std::max(colSize.width(), minTotalWidth - 2 * _itemHorizontalPadding));
+
 	return  QSizeF(_maxColWidth <= 0 ? colSize.width() : std::min(colSize.width(), double(_maxColWidth)), colSize.height());
 }
 
@@ -548,11 +648,17 @@ void DataSetViewBase::clearCaches()
 
 void DataSetViewBase::modelDataChanged(const QModelIndex &topLeft, const QModelIndex &bottomRight, const QVector<int> &roles)
 {
-	if(!isVisible() || !_model || !topLeft.isValid() || !bottomRight.isValid() || topLeft.column() < 0 || topLeft.column() >= _model->columnCount() || topLeft.column() >= int(_cellSizes.size()))
+	if(!isVisible() || !_model || !topLeft.isValid() || !bottomRight.isValid() || topLeft.column() < 0 || topLeft.column() >= _model->columnCount())
 		return;
 
 	_cellModel->notifyDataChanged(topLeft, bottomRight, roles);
 	updateDelegateData();
+
+	// Pasting into an empty table changes the data and adds columns in one go, so
+	// the sizes may not cover these columns yet. The text above is already
+	// refreshed; a later calculateCellSizes() takes care of the layout.
+	if(topLeft.column() >= int(_cellSizes.size()) || topLeft.column() >= int(_dataColsMaxWidth.size()))
+		return;
 
 	const int	colMin = std::max(0,						topLeft.column()),
 				colMax = std::min(_model->columnCount() - 1,	bottomRight.column()),
@@ -581,10 +687,25 @@ void DataSetViewBase::modelDataChanged(const QModelIndex &topLeft, const QModelI
 
 void DataSetViewBase::modelHeaderDataChanged(Qt::Orientation orientation, int first, int last)
 {
+	// A column resize is applied by saveColumnWidth() itself (including the
+	// layout recalculation); don't recalculate everything a second time here.
+	if(_writingColumnWidth)
+		return;
+
 	if(isVisible())
 	{
 		_rowHeaderModel->notifyHeaderDataChanged(orientation, first, last);
 		_columnHeaderModel->notifyHeaderDataChanged(orientation, first, last);
+
+		// Refresh the already created header delegates with the new header data.
+		for(auto it = _rowNumberItems.constBegin(); it != _rowNumberItems.constEnd(); ++it)
+			if(QQmlContext * context = _delegateContexts.value(it.value(), nullptr))
+				setStyleDataRowNumber(context, it.key());
+
+		for(auto it = _columnHeaderItems.constBegin(); it != _columnHeaderItems.constEnd(); ++it)
+			if(QQmlContext * context = _delegateContexts.value(it.value(), nullptr))
+				setStyleDataColumnHeader(context, it.key());
+
 		calculateCellSizes();
 	}
 }
@@ -596,6 +717,10 @@ void DataSetViewBase::modelAboutToBeReset()
 
 void DataSetViewBase::modelWasReset()
 {
+	// The header delegates are keyed by (shifted) row/column index, so rebuild
+	// them after any structural model change.
+	clearHeaderItems();
+
 	if(isVisible())
 		calculateCellSizes();
 
@@ -776,8 +901,10 @@ void DataSetViewBase::buildNewLinesAndCreateNewItems()
 	if(_currentViewportColMax == -1 ||  _currentViewportColMin == -1 || _currentViewportRowMax == -1 || _currentViewportRowMin == -1)
 		return;
 
-	// Grid lines, delegates, corner and editor are all rendered by the QML
-	// TableView layer now (DataSetViewTable.qml draws cell borders).
+	// The cells are rendered by the QML TableView layer (DataSetViewTable.qml);
+	// row and column headers are frozen panes and therefore still created and
+	// positioned here.
+	syncHeaderItems();
 
 	createleftTopCorner();
 	updateExtraColumnItem();
@@ -788,6 +915,69 @@ void DataSetViewBase::buildNewLinesAndCreateNewItems()
 		destroyEditItem();
 
 	JASPTIMER_STOP(DataSetViewBase::buildNewLinesAndCreateNewItems);
+}
+
+void DataSetViewBase::clearHeaderItems()
+{
+	const auto rowHeaders = _rowNumberItems.values();
+	for(QQuickItem * item : rowHeaders)
+		destroyDelegate("row", item);
+
+	const auto columnHeaders = _columnHeaderItems.values();
+	for(QQuickItem * item : columnHeaders)
+		destroyDelegate("column", item);
+}
+
+void DataSetViewBase::syncHeaderItems()
+{
+	if(!_model || _dataRowsMaxHeight <= 0 || _dataColsMaxWidth.size() != size_t(_model->columnCount()))
+		return;
+
+	const int rowMin = std::max(0, _currentViewportRowMin),
+			  rowMax = std::min(_model->rowCount(),    _currentViewportRowMax),
+			  colMin = std::max(0, _currentViewportColMin),
+			  colMax = std::min(_model->columnCount(), _currentViewportColMax);
+
+	// Drop the headers that scrolled out of view.
+	std::vector<QQuickItem*> stale;
+	for(auto it = _rowNumberItems.constBegin(); it != _rowNumberItems.constEnd(); ++it)
+		if(it.key() < rowMin || it.key() >= rowMax)
+			stale.push_back(it.value());
+	for(QQuickItem * item : stale)
+		destroyDelegate("row", item);
+
+	stale.clear();
+	for(auto it = _columnHeaderItems.constBegin(); it != _columnHeaderItems.constEnd(); ++it)
+		if(it.key() < colMin || it.key() >= colMax)
+			stale.push_back(it.value());
+	for(QQuickItem * item : stale)
+		destroyDelegate("column", item);
+
+	// Create the missing ones and (re)position all visible headers.
+	for(int row = rowMin; row < rowMax; ++row)
+		if(_rowNumberDelegate && _rowNumberMaxWidth > 0)
+		{
+			QQuickItem * item = _rowNumberItems.value(row, nullptr);
+			if(!item)
+				item = createDelegate("row", _rowNumberDelegate, this, row, 0);
+			if(item)
+			{
+				setDelegateGeometry("row", item, row, 0);
+				item->setZ(-4);
+			}
+		}
+
+	for(int col = colMin; col < colMax; ++col)
+	{
+		QQuickItem * item = _columnHeaderItems.value(col, nullptr);
+		if(!item)
+			item = createDelegate("column", _columnHeaderDelegate, this, 0, col);
+		if(item)
+		{
+			setDelegateGeometry("column", item, 0, col);
+			item->setZ(-4);
+		}
+	}
 }
 
 void DataSetViewBase::iAmParent(QQuickItem * item)
@@ -844,36 +1034,30 @@ void DataSetViewBase::updateExtraColumnItem()
 
 void DataSetViewBase::destroyEditItem(bool createItem)
 {
-	if(!_editItemContextual)
+	Q_UNUSED(createItem);
+
+	const bool hadCoordinates = _prevEditRow != -1 || _prevEditCol != -1;
+
+	if(_editItemContextual)
 	{
-		_prevEditRow = -1;
-		_prevEditCol = -1;
-		return;
+		_editItemContextual->item		->setVisible(false);
+		_editItemContextual->item		->deleteLater();
+		_editItemContextual->item		= nullptr;
+
+		_editItemContextual->context	->deleteLater();
+		_editItemContextual->context	= nullptr;
+
+		delete _editItemContextual;
+		_editItemContextual				= nullptr;
 	}
-
-	Log::log() << "Destroying old edit item (row=" << _prevEditRow << ", col=" << _prevEditCol << ") and context" << std::endl;
-
-	_editItemContextual->item		->setVisible(false);
-	_editItemContextual->item		->deleteLater();
-	_editItemContextual->item		= nullptr;
-
-	_editItemContextual->context	->deleteLater();
-	_editItemContextual->context	= nullptr;
-
-	delete _editItemContextual;
-	_editItemContextual				= nullptr;
-
-	if(createItem && _prevEditRow >= 0 && _prevEditCol >= 0)
-	{
-		if(QQuickItem *item = cellItem(_prevEditRow, _prevEditCol))
-			item->setVisible(true);
-	}
-	else
-		Log::log() << "Not creating text item" << std::endl;
-
 
 	_prevEditRow = -1;
 	_prevEditCol = -1;
+
+	// Lets the cell wrappers show their delegate again now that nothing is
+	// being edited anymore.
+	if(hadCoordinates)
+		emit editCoordinatesChanged();
 }
 
 void DataSetViewBase::positionEditItem(int row, int col)
@@ -907,7 +1091,8 @@ void DataSetViewBase::positionEditItem(int row, int col)
 
 		//forceActiveFocus();
 
-		// The cell delegate remains owned by TableView and is hidden by C++ while editing.
+		// The cell delegate stays owned by TableView; its QML wrapper hides it
+		// while this cell is the one being edited.
 		_prevEditRow = row; //Keep the coordinates for the editor and restoration
 		_prevEditCol = col;
 		
@@ -1134,6 +1319,177 @@ void DataSetViewBase::selectHover(int row, int col)
 	pollSelectScroll(row, col);
 }
 
+void DataSetViewBase::startSelection(int row, int col)
+{
+	if(!_model || row < 0 || col < 0 || row >= _model->rowCount() || col >= _model->columnCount())
+		return;
+
+	clearEdit();
+	_selectionDragAnchor = QPoint(col, row);
+
+	const QModelIndex index = _model->index(row, col);
+	_selectionModel->setCurrentIndex(index, QItemSelectionModel::Current);
+	_selectionModel->select(QItemSelection(index, index), QItemSelectionModel::ClearAndSelect);
+}
+
+void DataSetViewBase::extendSelection(int row, int col)
+{
+	if(!_model)
+		return;
+
+	if(_selectionDragAnchor == QPoint(-1, -1))
+	{
+		startSelection(row, col);
+		return;
+	}
+
+	row = std::clamp(row, 0, _model->rowCount() - 1);
+	col = std::clamp(col, 0, _model->columnCount() - 1);
+
+	const QModelIndex anchor = _model->index(_selectionDragAnchor.y(), _selectionDragAnchor.x()),
+					  current = _model->index(row, col),
+					  topLeft = _model->index(std::min(anchor.row(), current.row()), std::min(anchor.column(), current.column())),
+					  bottomRight = _model->index(std::max(anchor.row(), current.row()), std::max(anchor.column(), current.column()));
+
+	_selectionModel->setCurrentIndex(current, QItemSelectionModel::Current);
+	_selectionModel->select(QItemSelection(topLeft, bottomRight), QItemSelectionModel::ClearAndSelect);
+}
+
+void DataSetViewBase::endSelection()
+{
+	_selectionDragAnchor = QPoint(-1, -1);
+}
+
+QPoint DataSetViewBase::cellAtContent(double x, double y) const
+{
+	if(!_model || _dataRowsMaxHeight <= 0 || _dataColsMaxWidth.empty()
+	   || _model->rowCount() == 0 || _model->columnCount() == 0)
+		return QPoint(-1, -1);
+
+	// Clamp instead of returning invalid, so dragging past an edge keeps
+	// extending the selection to the first/last row or column (Excel-like).
+	int row = int((y - _dataRowsMaxHeight) / _dataRowsMaxHeight);
+	row = std::clamp(row, 0, _model->rowCount() - 1);
+
+	int column = -1;
+	for(int c = 0; c < int(_dataColsMaxWidth.size()); ++c)
+		if(x >= _colXPositions[c] && x < _colXPositions[c] + _dataColsMaxWidth[c])
+		{
+			column = c;
+			break;
+		}
+
+	if(column < 0)
+		column = x < _rowNumberMaxWidth ? 0 : int(_dataColsMaxWidth.size()) - 1;
+
+	return QPoint(column, row);
+}
+
+void DataSetViewBase::previewColumnWidth(int column, double width)
+{
+	if(!_model || column < 0 || column >= int(_dataColsMaxWidth.size()))
+		return;
+
+	width = std::max(double(_itemHorizontalPadding > 0 ? 40 : _itemHorizontalPadding * 2 + 10), width);
+	if(std::abs(_dataColsMaxWidth[column] - width) < 0.5)
+		return;
+
+	_dataColsMaxWidth[column] = width;
+
+	// Also remember it by column name, so any recalculation during/after the
+	// drag keeps the previewed width instead of reverting to the content width.
+	const int nameRole = getRole("name");
+	if(nameRole >= 0)
+		_manualColumnWidths.insert(_model->headerData(column, Qt::Orientation::Horizontal, nameRole).toString(), width);
+
+	double x = _rowNumberMaxWidth;
+	for(size_t c = 0; c < _dataColsMaxWidth.size(); ++c)
+	{
+		_colXPositions[c] = x;
+		x += _dataColsMaxWidth[c];
+	}
+	_dataWidth = x;
+
+	applyColumnWidthLayout(column);
+
+	// Remember the previewed width and persist it once the mouse stops moving:
+	// the QML drag handler's release can be missed (e.g. when the header delegate
+	// is recreated while resizing), and then the width would never reach the .jasp.
+	_previewedWidthColumn = column;
+	_previewedWidth       = _dataColsMaxWidth[column];
+
+	if(!_columnWidthSaveTimer)
+	{
+		_columnWidthSaveTimer = new QTimer(this);
+		_columnWidthSaveTimer->setSingleShot(true);
+		_columnWidthSaveTimer->setInterval(250);
+
+		connect(_columnWidthSaveTimer, &QTimer::timeout, this, [this]()
+		{
+			if(_previewedWidthColumn < 0)
+				return;
+
+			const int    column = _previewedWidthColumn;
+			const double width  = _previewedWidth;
+
+			_previewedWidthColumn = -1;
+
+			saveColumnWidth(column, width);
+		});
+	}
+
+	_columnWidthSaveTimer->start();
+}
+
+void DataSetViewBase::saveColumnWidth(int column, double width)
+{
+	if(!_model || column < 0 || column >= int(_dataColsMaxWidth.size()))
+		return;
+
+	const int widthRole = getRole("columnWidth");
+	const int storedWidth = int(std::round(std::max(double(_itemHorizontalPadding > 0 ? 40 : _itemHorizontalPadding * 2 + 10), width)));
+
+	// Persist it on the dataset/column as well: that is what the workspace stores
+	// in the .jasp file, and it does not depend on any proxy forwarding header roles.
+	storeColumnWidth(column, storedWidth);
+
+	// Keep the width in the view as well, so resizing sticks even if the model
+	// (or a proxy in between) cannot store header data.
+	const int nameRole = getRole("name");
+	if(nameRole >= 0)
+		_manualColumnWidths.insert(_model->headerData(column, Qt::Orientation::Horizontal, nameRole).toString(), storedWidth);
+
+	if(widthRole >= 0)
+	{
+		_writingColumnWidth = true;
+		_model->setHeaderData(column, Qt::Horizontal, storedWidth, widthRole);
+		_writingColumnWidth = false;
+	}
+
+	calculateCellSizes();
+}
+
+void DataSetViewBase::applyColumnWidthLayout(int column)
+{
+	if(!_model)
+		return;
+
+	setWidth((_extraColumnItem != nullptr && !expandDataSet() ? _dataRowsMaxHeight + 1 : 0) + _dataWidth);
+
+	// Only the resized column's cell delegates change width; TableView moves the
+	// wrappers of the columns to the right itself.
+	for(auto it = _cellItems.constBegin(); it != _cellItems.constEnd(); ++it)
+		if(it.value().x() == column)
+			setDelegateGeometry("cell", it.key(), it.value().y(), column);
+
+	reloadTableView();
+	syncHeaderItems();
+	updateExtraColumnItem();
+
+	if(editing())
+		positionEditItem(_prevEditRow, _prevEditCol);
+}
+
 void DataSetViewBase::notifyItemSelected(const QModelIndex &topLeft, const QModelIndex &bottomRight)
 {
 	if(!_model || !topLeft.isValid() || !bottomRight.isValid())
@@ -1150,7 +1506,10 @@ void DataSetViewBase::selectionDataChanged(const QItemSelection &selected, const
 		notifyItemSelected(range.topLeft(), range.bottomRight());
 	for(const QItemSelectionRange &range : selected)
 		notifyItemSelected(range.topLeft(), range.bottomRight());
-	updateDelegateData();
+
+	// Do not refresh the style data of every visible cell here: the highlight
+	// follows the itemSelected role through the dataChanged() above, and doing
+	// a full refresh made selection feel laggy.
 }
 
 QPoint DataSetViewBase::selectionMin() const
@@ -1263,9 +1622,8 @@ void DataSetViewBase::clearEdit()
 	if(editing())
 	{
 		commitLastEdit();
-		destroyEditItem();
 		setEditing(false);
-		updateDelegateData(); //unhide the cell delegate that was being edited
+		destroyEditItem(); // unhides the cell delegate that was being edited
 	}
 }
 
@@ -1280,26 +1638,30 @@ void DataSetViewBase::edit(int row, int col)
 	clearEdit();
 
 	setEditing(true);
-	updateDelegateData(); //hide the cell delegate that is being edited
 	positionEditItem(row, col);
 }
 
 void DataSetViewBase::commitEdit(int row, int col, QVariant editedValue)
 {
-	if(!editing())
-	{
-		Log::log() << "commitEdit called while not editing..." << std::endl;
-	}
-	else
-	{
-		QModelIndex modelIndex = _model->index(row, col);
-		QVariant oldValue = _model->data(modelIndex);
+	// The edit item can still emit editingFinished while it is being torn down,
+	// when there is nothing left to commit.
+	if(!editing() || !_model)
+		return;
 
-		Log::log() << "editing finished! old value: '" << oldValue.toString() << "'  and new value: '" << editedValue.toString() << "' (row=" << row << ", col=" << col << ")" << std::endl;
+	QModelIndex modelIndex = _model->index(row, col);
 
-		if(oldValue.toString() != editedValue.toString())
-			_model->setData(modelIndex, editedValue, 0);
-	}
+	// Compare against the value the editor started with (noSepaDisplay), not
+	// the formatted DisplayRole, otherwise values that use thousands
+	// separators would look "changed" on every commit.
+	const int noSepaRole = getRole("noSepaDisplay");
+	QVariant oldValue = noSepaRole >= 0 ? _model->data(modelIndex, noSepaRole) : _model->data(modelIndex);
+
+	if(oldValue.toString() == editedValue.toString())
+		return;
+
+	Log::log() << "editing finished! old value: '" << oldValue.toString() << "'  and new value: '" << editedValue.toString() << "' (row=" << row << ", col=" << col << ")" << std::endl;
+
+	_model->setData(modelIndex, editedValue, 0);
 }
 
 void DataSetViewBase::onDataModeChanged(bool dataMode)
@@ -1313,9 +1675,24 @@ void DataSetViewBase::onDataModeChanged(bool dataMode)
 
 void DataSetViewBase::commitLastEdit()
 {
+	if(_prevEditRow == -1 || _prevEditCol == -1 || !_model || !_editItemContextual || !_editItemContextual->item)
+		return;
+
+	const QVariant editedValue = _editItemContextual->item->property("text");
+	if(!editedValue.isValid())
+		return;
+
+	// Merely clicking another cell just leaves the (untouched) inline editor.
+	// Only commit when the text really changed, so no redundant setData() call
+	// or "commit" log is produced in that case.
+	const QModelIndex editedIndex = _model->index(_prevEditRow, _prevEditCol);
+	const int noSepaRole = getRole("noSepaDisplay");
+	const QVariant oldValue = noSepaRole >= 0 ? _model->data(editedIndex, noSepaRole) : _model->data(editedIndex);
+	if(oldValue.toString() == editedValue.toString())
+		return;
+
 	Log::log() << "Commit last edit" << std::endl;
-	if(_prevEditRow != -1 && _prevEditCol != -1 && _editItemContextual && _editItemContextual->item && _editItemContextual->item->property("text").isValid())
-		commitEdit(_prevEditRow, _prevEditCol, _editItemContextual->item->property("text"));
+	commitEdit(_prevEditRow, _prevEditCol, editedValue);
 }
 
 QQmlContext * DataSetViewBase::setStyleDataItem(QQmlContext * previousContext, bool active, size_t col, size_t row, bool emptyValLabel)
@@ -1328,8 +1705,9 @@ QQmlContext * DataSetViewBase::setStyleDataItem(QQmlContext * previousContext, b
 	bool	isEditable	( flagsModel & Qt::ItemIsEditable),
 			isEnabled	( flagsModel & Qt::ItemIsEnabled);
 
-	if(isEditable || _storedDisplayText.count(row) == 0 || _storedDisplayText[row].count(col) == 0)
-		_storedDisplayText[row][col] = _model->data(modelIndex, Qt::DisplayRole).toString();
+	// Always refresh: cells that are not editable (computed columns, read-only
+	// views) would otherwise keep showing stale text after the data changed.
+	_storedDisplayText[row][col] = _model->data(modelIndex, Qt::DisplayRole).toString();
 
 	QString text		= _storedDisplayText[row][col],
 			textEdit	= _model->data(modelIndex, getRole("noSepaDisplay")).toString();
@@ -1510,11 +1888,23 @@ void DataSetViewBase::reloadTextItems()
 
 void DataSetViewBase::reloadRowNumbers()
 {
+	// The delegate component changed: rebuild all row header items.
+	const auto items = _rowNumberItems.values();
+	for(QQuickItem * item : items)
+		destroyDelegate("row", item);
+
+	syncHeaderItems();
 	reloadTableView();
 }
 
 void DataSetViewBase::reloadColumnHeaders()
 {
+	// The delegate component changed: rebuild all column header items.
+	const auto items = _columnHeaderItems.values();
+	for(QQuickItem * item : items)
+		destroyDelegate("column", item);
+
+	syncHeaderItems();
 	reloadTableView();
 }
 

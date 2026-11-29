@@ -15,7 +15,10 @@
 // <http://www.gnu.org/licenses/>.
 //
 #include "log.h"
+#include <algorithm>
 #include <cassert>
+#include <cmath>
+#include <numeric>
 #include "timers.h"
 #include "qutils.h"
 #include "dataset.h"
@@ -732,6 +735,7 @@ void DataSet::dbLoad(int id, std::function<void(float)> progressCallback, Versio
 	std::string emptyVals, databaseJson;
 
 	db().dataSetLoad(_dataSetId, _title, _dataFilePath, _dataFileTimestamp, _description, databaseJson, emptyVals, _revision, _dataFileSynch, _csvDelimiter, _importLocale);
+	db().dataSetLoadSortState(_dataSetId, _sortColumnName, _sortState);
 
 	db().dataSetGetComputedInfo(_dataSetId, _invalidated, _codeType, _rCode, _error, _defaultInputFilterId);
 
@@ -830,6 +834,9 @@ void DataSet::dbLoad(int id, std::function<void(float)> progressCallback, Versio
 	//so the freshly attached views mint their blocks from the loaded names.
 	for(const int filterRowId : db().dataSetGetFilters(_dataSetId))
 		loadStoredFilter(db().filterGetName(filterRowId));
+
+	// The active sort is part of the workspace state, so tell the views about it.
+	emit sortStateChanged();
 }
 
 
@@ -1628,6 +1635,7 @@ QVariant DataSet::headerData(int section, Qt::Orientation orientation, int role)
 
 			return dummyText;
 		}
+		case int(dataPkgRoles::columnWidth):					return !col ? QVariant() : (col->width() > 0 ? QVariant(col->width()) : QVariant());
 		case int(dataPkgRoles::maxColumnHeaderString):			return headerData(section, orientation, Qt::DisplayRole).toString() + "XXX";
 		case int(dataPkgRoles::maxRowHeaderString):				return QString::number(rowCount())		+ "XXX";
 		case Qt::TextAlignmentRole:								return QVariant(Qt::AlignCenter);
@@ -1684,6 +1692,21 @@ QVariant DataSet::headerData(int section, Qt::Orientation orientation, int role)
 	}
 	
 	return QVariant();
+}
+
+bool DataSet::setHeaderData(int section, Qt::Orientation orientation, const QVariant & value, int role)
+{
+	if(orientation != Qt::Horizontal || section < 0 || section >= columnCount())
+		return false;
+
+	if(role == int(dataPkgRoles::columnWidth))
+	{
+		columns()[section]->setWidth(value.toInt());
+		emit headerDataChanged(orientation, section, section);
+		return true;
+	}
+
+	return QAbstractItemModel::setHeaderData(section, orientation, value, role);
 }
 
 Qt::ItemFlags DataSet::flags(const QModelIndex &index) const
@@ -2226,6 +2249,111 @@ void DataSet::columnsReverseValues(stringset columnIndexes)
 		column->valuesReverse();
 		return true;
 	});
+}
+
+std::vector<int> DataSet::sortOrderByColumn(const std::string & columnName, bool ascending)
+{
+	const int rows = rowCount();
+	std::vector<int> order(rows);
+	std::iota(order.begin(), order.end(), 0);
+
+	Column * key = column(columnName);
+	if(!key || rows < 2)
+		return order;
+
+	// Scale columns are ordered by number; everything else by the displayed
+	// label/string (so value-label pairs sort by label, not by the raw ints).
+	if(key->type() == columnType::scale)
+	{
+		const doublevec & dbls = key->dbls();
+		std::vector<double> values(rows, std::nan(""));
+		for(int r = 0; r < rows && size_t(r) < dbls.size(); ++r)
+			values[r] = dbls[r];
+
+		std::stable_sort(order.begin(), order.end(), [&](int a, int b)
+		{
+			const bool aMissing = std::isnan(values[a]),
+					   bMissing = std::isnan(values[b]);
+			if(aMissing || bMissing)
+				return aMissing != bMissing ? bMissing : false; // missing values last
+			return ascending ? values[a] < values[b] : values[a] > values[b];
+		});
+	}
+	else
+	{
+		std::vector<QString> values(rows);
+		for(int r = 0; r < rows; ++r)
+			values[r] = QString::fromStdString(key->getDisplay(r, false, false));
+
+		std::stable_sort(order.begin(), order.end(), [&](int a, int b)
+		{
+			const bool aMissing = values[a].isEmpty(),
+					   bMissing = values[b].isEmpty();
+			if(aMissing || bMissing)
+				return aMissing != bMissing ? bMissing : false;
+
+			int cmp = QString::compare(values[a], values[b], Qt::CaseInsensitive);
+			if(cmp == 0)
+				cmp = QString::compare(values[a], values[b], Qt::CaseSensitive);
+
+			return ascending ? cmp < 0 : cmp > 0;
+		});
+	}
+
+	return order;
+}
+
+void DataSet::setSortState(const std::string & columnName, int state)
+{
+	if(_sortColumnName == columnName && _sortState == state)
+		return;
+
+	_sortColumnName	= columnName;
+	_sortState		= state;
+
+	if(_dataSetId != -1)
+		db().dataSetSetSortState(_dataSetId, _sortColumnName, _sortState);
+
+	// Sorting state is part of the workspace (saved in the .jasp file), so there
+	// is something to save. No data/revision bump: the rows were already permuted.
+	emit somethingModified();
+	emit sortStateChanged();
+}
+
+void DataSet::applyRowPermutation(const std::vector<int> & order)
+{
+	if(order.size() != size_t(rowCount()))
+		return;
+
+	// Reordering the rows by hand makes the data file no longer describe this
+	// dataset, just like editing a cell does. Without this the external file
+	// synching happily re-imports the file in its own order right after opening
+	// the .jasp, silently undoing the sort.
+	emit manualEditMade();
+
+	// Batch the DB writes: every column gets new values, which would otherwise
+	// mean one full column UPDATE per column.
+	beginBatchedToDB();
+	for(Column * column : _columns)
+		column->permuteRows(order);
+	endBatchedToDB();
+
+	// Keep the filter result attached to its case: otherwise the visibility
+	// mask would stay with the row index while the data moves to another row.
+	for(Filter * filter : _filters)
+	{
+		const boolvec & oldFiltered = filter->filtered();
+		if(oldFiltered.size() != order.size())
+			continue;
+
+		boolvec permuted(order.size());
+		for(size_t row = 0; row < order.size(); ++row)
+			permuted[row] = oldFiltered[order[row]];
+
+		filter->setFilterVector(permuted);
+	}
+
+	refresh(false);
 }
 
 void DataSet::columnsSetAutoSortForColumns(std::map<std::string,bool> sortPerColumn)

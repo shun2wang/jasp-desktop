@@ -189,7 +189,15 @@ void DatabaseInterface::_upgradeDBStatements(Version originalVersion)
 	if(!tableHasColumn("DataSets", "importLocale"))
 		runStatements("ALTER TABLE DataSets ADD COLUMN importLocale TEXT DEFAULT \"\";");
 
+	//Per-column manual width (data view resizing), stored with the workspace so it survives saving as .jasp
+	if(!tableHasColumn("Columns", "width"))
+		runStatements("ALTER TABLE Columns ADD COLUMN width INT NULL;");
 
+	//Active sort of the data view, also part of the workspace state
+	if(!tableHasColumn("DataSets", "sortColumn"))
+		runStatements("ALTER TABLE DataSets ADD COLUMN sortColumn TEXT NULL;");
+	if(!tableHasColumn("DataSets", "sortAscending"))
+		runStatements("ALTER TABLE DataSets ADD COLUMN sortAscending INT DEFAULT 0;");
 }
 
 DatabaseInterface::DatabaseInterface(bool createDb, bool inMemory)
@@ -1476,6 +1484,54 @@ void DatabaseInterface::columnSetAutoSort(int columnId, bool sort)
 		sqlite3_bind_int(stmt,	1,	sort);
 		sqlite3_bind_int(stmt,	2,	columnId);
 	});
+}
+
+void DatabaseInterface::columnSetWidth(int columnId, int width)
+{
+	JASPTIMER_SCOPE(DatabaseInterface::columnSetWidth);
+	runStatements("UPDATE Columns SET width=? WHERE id=?;", [&](sqlite3_stmt * stmt)
+	{
+		sqlite3_bind_int(stmt,	1,	width);
+		sqlite3_bind_int(stmt,	2,	columnId);
+	});
+}
+
+int DatabaseInterface::columnGetWidth(int columnId)
+{
+	JASPTIMER_SCOPE(DatabaseInterface::columnGetWidth);
+	return runStatementsId("SELECT width FROM Columns WHERE id=?;", [&](sqlite3_stmt * stmt) { sqlite3_bind_int(stmt, 1, columnId); });
+}
+
+void DatabaseInterface::dataSetSetSortState(int dataSetId, const std::string & columnName, int state)
+{
+	JASPTIMER_SCOPE(DatabaseInterface::dataSetSetSortState);
+	runStatements("UPDATE DataSets SET sortColumn=?, sortAscending=? WHERE id=?;", [&](sqlite3_stmt * stmt)
+	{
+		sqlite3_bind_text(stmt, 1, columnName.c_str(), columnName.length(), SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt,  2, state);
+		sqlite3_bind_int(stmt,  3, dataSetId);
+	});
+}
+
+void DatabaseInterface::dataSetLoadSortState(int dataSetId, std::string & columnName, int & state)
+{
+	JASPTIMER_SCOPE(DatabaseInterface::dataSetLoadSortState);
+
+	columnName	= "";
+	state		= 0;
+
+	std::function<void(sqlite3_stmt *stmt)> prepare = [&](sqlite3_stmt * stmt)
+	{
+		sqlite3_bind_int(stmt, 1, dataSetId);
+	};
+
+	std::function<void(size_t row, sqlite3_stmt *stmt)> processRow = [&](size_t row, sqlite3_stmt *stmt)
+	{
+		columnName	= _wrap_sqlite3_column_text(stmt, 0);
+		state		= sqlite3_column_int(stmt, 1);
+	};
+
+	runStatements("SELECT sortColumn, sortAscending FROM DataSets WHERE id = ?;", prepare, processRow);
 }
 
 void DatabaseInterface::columnSetHasLabels(int columnId, bool hasLabels)

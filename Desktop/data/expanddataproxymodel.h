@@ -16,6 +16,7 @@ public:
 	int							columnCount(		const QModelIndex &parent = QModelIndex())										const	override;
 	QVariant					data(				const QModelIndex &index, int role = Qt::DisplayRole)							const	override;
 	QVariant					headerData(			int section, Qt::Orientation orientation, int role = Qt::DisplayRole )			const	override;
+	bool						setHeaderData(	int section, Qt::Orientation orientation, const QVariant & value, int role = Qt::EditRole)	override;
 	bool						setData(			const QModelIndex &index, const QVariant &value, int role)								override;
 	Qt::ItemFlags				flags(				const QModelIndex &index)														const	override;
 	QModelIndex					index(				int row, int column, const QModelIndex &parent = QModelIndex())					const	override;
@@ -39,6 +40,10 @@ public:
 	int							setColumnType(		intset columnIndex, int columnType);
 	void						columnReverseValues(intset columnIndexes);
 	void						columnautoSortByValues(intset columnIndexes);
+	void						sortRows(const std::string & columnName, bool ascending);
+	std::vector<int>			sortRowsAndReturnOrder(const std::string & columnName, bool ascending);
+	int							rawColumnIndex(int shownColumn) const	{ return shownToRaw(shownColumn, false); }
+	void						applyRowOrder(const std::vector<int> & order);
 	void						copyColumns(		int startCol, const std::vector<Json::Value>& copiedColumns);
 	Json::Value					serializedColumn(	int col);
 

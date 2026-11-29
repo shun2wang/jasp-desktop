@@ -57,15 +57,33 @@ QVariant ExpandDataProxyModel::data(const QModelIndex &indexP, int role) const
 	int row		= indexP.row(),
 		column	= indexP.column();
 
+	const bool realCell = column < sourceModel()->columnCount() && row < sourceModel()->rowCount();
+
+	if(role == int(dataPkgRoles::lines))
+	{
+		// Exactly one line per grid boundary: every cell draws its left and top
+		// edge, the last column its right edge and the last row its bottom edge.
+		// The source combines a left+right and an up+down pair, which puts two
+		// 1px lines next to each other on every boundary (a 2px grid line).
+		if(realCell && (sourceModel()->data(sourceModel()->index(row, column), role).toInt() & 1) == 0)
+			return 0; // filtered-out cell: no grid, like before
+
+		int flags = 1; // left edge
+		if(row > 0)													flags |= 4; // top edge (row 0 borders the header)
+		if(column == columnCount() - 1)						flags |= 2; // right edge of the whole grid
+		if(row    == rowCount()    - 1)						flags |= 8; // bottom edge of the whole grid
+
+		return flags;
+	}
+
 	// Real cell: forward to the (filtered) source model so the column/row filters are respected.
-	if (column < sourceModel()->columnCount() && row < sourceModel()->rowCount())
+	if (realCell)
 		return sourceModel()->data(sourceModel()->index(row, column), role);
 
 	// Virtual cell (past the filtered region, only present in expand mode): synthesize.
 	switch(role)
 	{
 	case int(dataPkgRoles::selected):				return false;
-	case int(dataPkgRoles::lines):					return DataSet::getDataSetViewLines(column>0, row>0, true, true);
 	case int(dataPkgRoles::value):					return "";
 	case int(dataPkgRoles::columnType):				return int(columnType::scale);
 	default:										return QVariant();
@@ -106,6 +124,15 @@ QVariant ExpandDataProxyModel::headerData(int section, Qt::Orientation orientati
 	}
 
 	return QVariant();
+}
+
+bool ExpandDataProxyModel::setHeaderData(int section, Qt::Orientation orientation, const QVariant & value, int role)
+{
+	if(!sourceModel() || orientation != Qt::Horizontal || section < 0 || section >= sourceModel()->columnCount())
+		return QIdentityProxyModel::setHeaderData(section, orientation, value, role);
+
+	// QIdentityProxyModel already forwards the source's headerDataChanged.
+	return sourceModel()->setHeaderData(section, orientation, value, role);
 }
 
 Qt::ItemFlags ExpandDataProxyModel::flags(const QModelIndex &index) const
@@ -521,6 +548,37 @@ void ExpandDataProxyModel::columnReverseValues(intset columnIndexes)
 void ExpandDataProxyModel::columnautoSortByValues(intset columnIndexes)
 {
 	undoStack()->pushCommand(new ColumnToggleAutoSortByValuesCommand(dataSetSourceModel(), columnIndexesToNames(columnIndexes)));
+}
+
+void ExpandDataProxyModel::sortRows(const std::string & columnName, bool ascending)
+{
+	if(dataSetSourceModel())
+		undoStack()->pushCommand(new SortRowsCommand(dataSetSourceModel(), columnName, ascending));
+}
+
+std::vector<int> ExpandDataProxyModel::sortRowsAndReturnOrder(const std::string & columnName, bool ascending)
+{
+	DataSet * ds = dataSetSourceModel();
+
+	if(!ds || !undoStack())
+		return {};
+
+	// Compute the permutation once and hand it to the command, so the caller can
+	// keep track of it (to be able to undo the sorting later on).
+	std::vector<int> order = ds->sortOrderByColumn(columnName, ascending);
+	undoStack()->pushCommand(new SortRowsCommand(ds, columnName, ascending, order));
+
+	return order;
+}
+
+void ExpandDataProxyModel::applyRowOrder(const std::vector<int> & order)
+{
+	DataSet * ds = dataSetSourceModel();
+
+	if(!ds || !undoStack() || order.size() != size_t(ds->rowCount()))
+		return;
+
+	undoStack()->pushCommand(new RowOrderCommand(ds, order));
 }
 
 void ExpandDataProxyModel::copyColumns(int startCol, const std::vector<Json::Value>& copiedColumns)

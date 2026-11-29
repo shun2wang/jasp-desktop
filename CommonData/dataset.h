@@ -113,6 +113,7 @@ public:
 			QVariant		data(			const QModelIndex &index, int role = Qt::DisplayRole)							const	override;
 			bool			setData(		const QModelIndex &index, const QVariant &value, int role)								override;
 			QVariant		headerData(		int section, Qt::Orientation orientation, int role = Qt::DisplayRole )			const	override;
+			bool			setHeaderData(	int section, Qt::Orientation orientation, const QVariant & value, int role = Qt::EditRole)	override;
 			Qt::ItemFlags	flags(			const QModelIndex &index)														const	override;
 			
 			bool			insertRows(		int row,		int count, const QModelIndex & aparent = QModelIndex())					override;
@@ -156,6 +157,13 @@ public:
 			void			columnRefreshed(Column * column);
 			void			columnsSetAutoSortForColumns(std::map<std::string,bool> sortPerColumn);
 			void			columnsReverseValues(stringset columnIndexes);
+			std::vector<int> sortOrderByColumn(const std::string & columnName, bool ascending);
+			void			applyRowPermutation(const std::vector<int> & order);
+
+			///< Which column the data view is sorted by (empty when unsorted) and how, stored with the workspace state.
+			std::string		sortColumnName()	const	{ return _sortColumnName;	}
+			int				sortState()			const	{ return _sortState;		}
+			void			setSortState(		const std::string & columnName, int state);
 			void			invalidateAllComputedColumns();
 
 			bool			allColumnsPassFilter()					const;
@@ -294,6 +302,7 @@ signals:
 			QString			askPassword(	QString title, QString message);
 			bool			showYesNo(		QString title, QString message);
 			void			shownColumnChanged();
+			void			sortStateChanged();
 			void			emptyValuesChanged();
 			void			rCodeChanged();
 			void			codeTypeChanged();
@@ -371,6 +380,8 @@ private:
 							_synchTurnedOffByManualEdits = false;
 	char					_csvDelimiter			= '\0';
 	std::string				_importLocale			= "";
+	std::string				_sortColumnName			= "";
+	int						_sortState				= 0;	///< 0 = unsorted, 1 = ascending, 2 = descending
 	Json::Value				_database				= Json::nullValue;
 	static stringset		_defaultEmptyvalues;	// Default empty values if workspace do not have its own empty values (used for backward compatibility)
 	std::string				_description;
